@@ -1,0 +1,18 @@
+.{
+    .name = .learn01,
+    .version = "0.0.0",
+    .fingerprint = 0x20f6810fbc2f3878,
+    .minimum_zig_version = "0.15.2",
+    .dependencies = .{
+        .zglfw = .{
+            .url = "git+https://github.com/zig-gamedev/zglfw#d9c06187e8b23e91b2ba6865d265e4213e5e7d09",
+            .hash = "zglfw-0.10.0-dev-zgVDNC64IQCeL-_eVOA27Wa50WVitrJswOZVvgcXmIsy",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "shaders",
+    },
+}

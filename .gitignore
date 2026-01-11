@@ -1,0 +1,18 @@
+# Zig
+zig-cache/
+zig-out/
+
+# IDEs
+.vscode/
+.idea/
+
+# System/Misc
+.DS_Store
+Thumbs.db
+*~
+*.swp
+
+# Build artifacts (if any generated in source tree)
+*.spv
+*.pdb
+*.obj
