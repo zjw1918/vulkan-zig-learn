@@ -25,14 +25,14 @@ pub fn build(b: *std.Build) void {
 
     // Compile shaders to SPIR-V using glslc from Vulkan SDK
     const vert_cmd = b.addSystemCommand(&.{glslc_path});
-    vert_cmd.addFileArg(b.path("shaders/triangle.vert"));
+    vert_cmd.addFileArg(b.path("shaders/texture.vert"));
     vert_cmd.addArg("-o");
-    const vert_spv = vert_cmd.addOutputFileArg("triangle.vert.spv");
+    const vert_spv = vert_cmd.addOutputFileArg("texture.vert.spv");
 
     const frag_cmd = b.addSystemCommand(&.{glslc_path});
-    frag_cmd.addFileArg(b.path("shaders/triangle.frag"));
+    frag_cmd.addFileArg(b.path("shaders/texture.frag"));
     frag_cmd.addArg("-o");
-    const frag_spv = frag_cmd.addOutputFileArg("triangle.frag.spv");
+    const frag_spv = frag_cmd.addOutputFileArg("texture.frag.spv");
 
     // Create the executable
     const exe = b.addExecutable(.{
@@ -49,6 +49,14 @@ pub fn build(b: *std.Build) void {
 
     // Add Vulkan SDK include path for @cImport
     exe.addIncludePath(.{ .cwd_relative = include_path });
+
+    // Add stb_image include path and compile stb_image.c
+    exe.addIncludePath(b.path("src"));
+    exe.addCSourceFile(.{
+        .file = b.path("src/stb_image.c"),
+        .flags = &.{"-std=c99"},
+    });
+    exe.linkLibC();
 
     // Embed compiled shaders
     exe.root_module.addAnonymousImport("vertex_shader", .{ .root_source_file = vert_spv });
@@ -68,6 +76,13 @@ pub fn build(b: *std.Build) void {
     // Install the executable
     b.installArtifact(exe);
 
+    // Install assets directory
+    b.installDirectory(.{
+        .source_dir = b.path("assets"),
+        .install_dir = .bin,
+        .install_subdir = "assets",
+    });
+
     // Create run step
     const run_step = b.step("run", "Run the app");
     const run_cmd = b.addRunArtifact(exe);
@@ -77,4 +92,41 @@ pub fn build(b: *std.Build) void {
     if (b.args) |args| {
         run_cmd.addArgs(args);
     }
+
+    // Create test step
+    const test_step = b.step("test", "Run unit tests with memory leak detection");
+
+    // Create test executable with same configuration as main
+    const unit_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/main_test.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zglfw", .module = zglfw.module("root") },
+            },
+        }),
+    });
+
+    // Same configuration as exe
+    unit_tests.addIncludePath(.{ .cwd_relative = include_path });
+    unit_tests.addIncludePath(b.path("src"));
+    unit_tests.addCSourceFile(.{
+        .file = b.path("src/stb_image.c"),
+        .flags = &.{"-std=c99"},
+    });
+    unit_tests.linkLibC();
+
+    unit_tests.root_module.addAnonymousImport("vertex_shader", .{ .root_source_file = vert_spv });
+    unit_tests.root_module.addAnonymousImport("fragment_shader", .{ .root_source_file = frag_spv });
+
+    unit_tests.linkLibrary(zglfw.artifact("glfw"));
+    unit_tests.addLibraryPath(.{ .cwd_relative = lib_path });
+    unit_tests.linkSystemLibrary("vulkan-1");
+    unit_tests.linkSystemLibrary("gdi32");
+    unit_tests.linkSystemLibrary("user32");
+
+    const run_unit_tests = b.addRunArtifact(unit_tests);
+    run_unit_tests.setCwd(b.path(".")); // Run tests from project root for asset access
+    test_step.dependOn(&run_unit_tests.step);
 }
