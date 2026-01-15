@@ -93,6 +93,9 @@ const Application = struct {
     command_buffers: []c.VkCommandBuffer,
     sync: SyncObjects,
 
+    // Animation state
+    start_time: i128,
+
     /// Initialize the application
     pub fn init(allocator: std.mem.Allocator) !Application {
         std.debug.print("Initializing application...\n", .{});
@@ -165,6 +168,7 @@ const Application = struct {
             .vertex_buffer = vertex_buffer,
             .command_buffers = command_buffers,
             .sync = sync,
+            .start_time = std.time.nanoTimestamp(),
         };
     }
 
@@ -295,6 +299,26 @@ const Application = struct {
         c.vkCmdBeginRenderPass(cmd, &rp_begin, c.VK_SUBPASS_CONTENTS_INLINE);
         c.vkCmdBindPipeline(cmd, c.VK_PIPELINE_BIND_POINT_GRAPHICS, self.graphics_pipeline.pipeline);
         c.vkCmdBindDescriptorSets(cmd, c.VK_PIPELINE_BIND_POINT_GRAPHICS, self.graphics_pipeline.layout, 0, 1, &self.descriptors.set, 0, null);
+
+        // Calculate time in seconds since start
+        const current_time = std.time.nanoTimestamp();
+        const elapsed_ns = current_time - self.start_time;
+        const time: f32 = @as(f32, @floatFromInt(elapsed_ns)) / 1_000_000_000.0;
+
+        // Calculate aspect ratios
+        const texture_aspect: f32 = @as(f32, @floatFromInt(self.tex.width)) / @as(f32, @floatFromInt(self.tex.height));
+        const window_aspect: f32 = @as(f32, @floatFromInt(self.vk.swapchain_extent.width)) / @as(f32, @floatFromInt(self.vk.swapchain_extent.height));
+
+        // Push constants: time, texture aspect ratio, window aspect ratio
+        const push_constants = [3]f32{ time, texture_aspect, window_aspect };
+        c.vkCmdPushConstants(
+            cmd,
+            self.graphics_pipeline.layout,
+            c.VK_SHADER_STAGE_VERTEX_BIT,
+            0,
+            @sizeOf(@TypeOf(push_constants)),
+            &push_constants,
+        );
 
         const vb = [_]c.VkBuffer{self.vertex_buffer.buffer};
         const offsets = [_]c.VkDeviceSize{0};

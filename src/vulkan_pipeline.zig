@@ -268,6 +268,13 @@ pub fn createGraphicsPipeline(
         .blendConstants = .{ 0, 0, 0, 0 },
     };
 
+    // Push constant range for time and aspect ratios
+    const push_constant_range = c.VkPushConstantRange{
+        .stageFlags = c.VK_SHADER_STAGE_VERTEX_BIT,
+        .offset = 0,
+        .size = 12, // 3 floats: time, aspectRatio, windowAspect
+    };
+
     // Pipeline layout
     const layout_info = c.VkPipelineLayoutCreateInfo{
         .sType = c.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
@@ -275,8 +282,8 @@ pub fn createGraphicsPipeline(
         .flags = 0,
         .setLayoutCount = 1,
         .pSetLayouts = &descriptor_layout,
-        .pushConstantRangeCount = 0,
-        .pPushConstantRanges = null,
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &push_constant_range,
     };
 
     var pipeline_layout: c.VkPipelineLayout = null;
