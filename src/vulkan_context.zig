@@ -33,11 +33,21 @@ pub const VulkanContext = struct {
     // Command pool
     command_pool: c.VkCommandPool,
 
+    // Debug messenger (optional)
+    debug_messenger: c.VkDebugUtilsMessengerEXT,
+
     /// Initialize the Vulkan context with all core resources
     pub fn init(allocator: std.mem.Allocator, window: *zglfw.Window) !VulkanContext {
         // Create instance
         const instance = try createInstance();
         std.debug.print("  Vulkan instance created\n", .{});
+
+        // Setup debug messenger
+        var debug_messenger: c.VkDebugUtilsMessengerEXT = null;
+        if (types.Config.ENABLE_VALIDATION_LAYERS) {
+            debug_messenger = try setupDebugMessenger(instance);
+            std.debug.print("  Debug messenger setup\n", .{});
+        }
 
         // Create surface
         const surface = try createSurface(instance, window);
@@ -62,7 +72,7 @@ pub const VulkanContext = struct {
         c.vkGetDeviceQueue(device, queue_families.present.?, 0, &present_queue);
 
         // Create swapchain
-        const swapchain_result = try createSwapchain(device, physical_device, surface, queue_families, allocator);
+        const swapchain_result = try createSwapchain(device, physical_device, surface, queue_families, allocator, window);
         std.debug.print("  Swapchain created\n", .{});
 
         // Create render pass
@@ -94,15 +104,41 @@ pub const VulkanContext = struct {
             .render_pass = render_pass,
             .framebuffers = framebuffers,
             .command_pool = command_pool,
+            .debug_messenger = debug_messenger,
         };
     }
 
-    /// Cleanup all Vulkan resources
-    pub fn deinit(self: *VulkanContext) void {
+    /// Recreate the swapchain and all dependent resources (image views, framebuffers)
+    pub fn recreateSwapchain(self: *VulkanContext, window: *zglfw.Window) !void {
+        var size = window.getSize();
+        while (size[0] == 0 or size[1] == 0) {
+            size = window.getSize();
+            zglfw.waitEvents();
+        }
+
         _ = c.vkDeviceWaitIdle(self.device);
 
-        c.vkDestroyCommandPool(self.device, self.command_pool, null);
+        self.cleanupSwapchain();
 
+        // Recreate swapchain
+        const swapchain_result = try createSwapchain(self.device, self.physical_device, self.surface, self.queue_families, self.allocator, window);
+
+        // Recreate render pass (format might have changed)
+        const render_pass = try createRenderPass(self.device, swapchain_result.format);
+
+        // Recreate framebuffers
+        const framebuffers = try createFramebuffers(self.device, render_pass, swapchain_result.image_views, swapchain_result.extent, self.allocator);
+
+        self.swapchain = swapchain_result.swapchain;
+        self.swapchain_images = swapchain_result.images;
+        self.swapchain_image_views = swapchain_result.image_views;
+        self.swapchain_format = swapchain_result.format;
+        self.swapchain_extent = swapchain_result.extent;
+        self.render_pass = render_pass;
+        self.framebuffers = framebuffers;
+    }
+
+    fn cleanupSwapchain(self: *VulkanContext) void {
         for (self.framebuffers) |fb| {
             c.vkDestroyFramebuffer(self.device, fb, null);
         }
@@ -117,7 +153,21 @@ pub const VulkanContext = struct {
         self.allocator.free(self.swapchain_images);
 
         c.vkDestroySwapchainKHR(self.device, self.swapchain, null);
+    }
+
+    /// Cleanup all Vulkan resources
+    pub fn deinit(self: *VulkanContext) void {
+        _ = c.vkDeviceWaitIdle(self.device);
+
+        self.cleanupSwapchain();
+        c.vkDestroyCommandPool(self.device, self.command_pool, null);
+
         c.vkDestroyDevice(self.device, null);
+
+        if (types.Config.ENABLE_VALIDATION_LAYERS) {
+            destroyDebugUtilsMessengerEXT(self.instance, self.debug_messenger, null);
+        }
+
         c.vkDestroySurfaceKHR(self.instance, self.surface, null);
         c.vkDestroyInstance(self.instance, null);
     }
@@ -128,7 +178,22 @@ pub const VulkanContext = struct {
 // ============================================================
 
 fn createInstance() !c.VkInstance {
+    if (types.Config.ENABLE_VALIDATION_LAYERS) {
+        if ((try checkValidationLayerSupport()) == false) {
+            return error.ValidationLayersRequestedButNotAvailable;
+        }
+    }
+
     const glfw_extensions = try zglfw.getRequiredInstanceExtensions();
+    const ext_count = glfw_extensions.len + if (types.Config.ENABLE_VALIDATION_LAYERS) @as(usize, 1) else @as(usize, 0);
+    const extensions = try std.heap.page_allocator.alloc([*:0]const u8, ext_count);
+    defer std.heap.page_allocator.free(extensions);
+
+    @memcpy(extensions[0..glfw_extensions.len], glfw_extensions);
+
+    if (types.Config.ENABLE_VALIDATION_LAYERS) {
+        extensions[glfw_extensions.len] = c.VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+    }
 
     const app_info = c.VkApplicationInfo{
         .sType = c.VK_STRUCTURE_TYPE_APPLICATION_INFO,
@@ -140,15 +205,20 @@ fn createInstance() !c.VkInstance {
         .apiVersion = c.VK_API_VERSION_1_0,
     };
 
+    var debug_create_info: c.VkDebugUtilsMessengerCreateInfoEXT = undefined;
+    if (types.Config.ENABLE_VALIDATION_LAYERS) {
+        populateDebugMessengerCreateInfo(&debug_create_info);
+    }
+
     const instance_info = c.VkInstanceCreateInfo{
         .sType = c.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-        .pNext = null,
+        .pNext = if (types.Config.ENABLE_VALIDATION_LAYERS) &debug_create_info else null,
         .flags = 0,
         .pApplicationInfo = &app_info,
-        .enabledLayerCount = 0,
-        .ppEnabledLayerNames = null,
-        .enabledExtensionCount = @intCast(glfw_extensions.len),
-        .ppEnabledExtensionNames = glfw_extensions.ptr,
+        .enabledLayerCount = if (types.Config.ENABLE_VALIDATION_LAYERS) @as(u32, @intCast(types.VALIDATION_LAYERS.len)) else 0,
+        .ppEnabledLayerNames = if (types.Config.ENABLE_VALIDATION_LAYERS) &types.VALIDATION_LAYERS else null,
+        .enabledExtensionCount = @intCast(extensions.len),
+        .ppEnabledExtensionNames = extensions.ptr,
     };
 
     var instance: c.VkInstance = null;
@@ -156,6 +226,92 @@ fn createInstance() !c.VkInstance {
         return error.InstanceCreationFailed;
     }
     return instance;
+}
+
+fn checkValidationLayerSupport() !bool {
+    var layer_count: u32 = 0;
+    _ = c.vkEnumerateInstanceLayerProperties(&layer_count, null);
+
+    const available_layers = try std.heap.page_allocator.alloc(c.VkLayerProperties, layer_count);
+    defer std.heap.page_allocator.free(available_layers);
+    _ = c.vkEnumerateInstanceLayerProperties(&layer_count, available_layers.ptr);
+
+    for (types.VALIDATION_LAYERS) |layer_name| {
+        var layer_found = false;
+        for (available_layers) |layer_properties| {
+            if (std.mem.eql(u8, std.mem.span(layer_name), std.mem.span(@as([*:0]const u8, @ptrCast(&layer_properties.layerName))))) {
+                layer_found = true;
+                break;
+            }
+        }
+        if (!layer_found) return false;
+    }
+    return true;
+}
+
+fn populateDebugMessengerCreateInfo(create_info: *c.VkDebugUtilsMessengerCreateInfoEXT) void {
+    create_info.* = .{
+        .sType = c.VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+        .pNext = null,
+        .flags = 0,
+        .messageSeverity = c.VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT | c.VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | c.VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+        .messageType = c.VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | c.VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | c.VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT,
+        .pfnUserCallback = debugCallback,
+        .pUserData = null,
+    };
+}
+
+fn setupDebugMessenger(instance: c.VkInstance) !c.VkDebugUtilsMessengerEXT {
+    if (!types.Config.ENABLE_VALIDATION_LAYERS) return null;
+
+    var create_info: c.VkDebugUtilsMessengerCreateInfoEXT = undefined;
+    populateDebugMessengerCreateInfo(&create_info);
+
+    var debug_messenger: c.VkDebugUtilsMessengerEXT = null;
+    if (createDebugUtilsMessengerEXT(instance, &create_info, null, &debug_messenger) != c.VK_SUCCESS) {
+        return error.DebugMessengerSetupFailed;
+    }
+    return debug_messenger;
+}
+
+fn debugCallback(
+    messageSeverity: c.VkDebugUtilsMessageSeverityFlagBitsEXT,
+    messageType: c.VkDebugUtilsMessageTypeFlagsEXT,
+    pCallbackData: ?*const c.VkDebugUtilsMessengerCallbackDataEXT,
+    pUserData: ?*anyopaque,
+) callconv(.c) c.VkBool32 {
+    _ = messageSeverity;
+    _ = messageType;
+    _ = pUserData;
+    if (pCallbackData) |data| {
+        std.debug.print("validation layer: {s}\n", .{data.pMessage});
+    }
+    return c.VK_FALSE;
+}
+
+fn createDebugUtilsMessengerEXT(
+    instance: c.VkInstance,
+    pCreateInfo: *const c.VkDebugUtilsMessengerCreateInfoEXT,
+    pAllocator: ?*const c.VkAllocationCallbacks,
+    pDebugMessenger: *c.VkDebugUtilsMessengerEXT,
+) c.VkResult {
+    const func = @as(c.PFN_vkCreateDebugUtilsMessengerEXT, @ptrCast(c.vkGetInstanceProcAddr(instance, "vkCreateDebugUtilsMessengerEXT")));
+    if (func) |f| {
+        return f(instance, pCreateInfo, pAllocator, pDebugMessenger);
+    } else {
+        return c.VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+}
+
+fn destroyDebugUtilsMessengerEXT(
+    instance: c.VkInstance,
+    debugMessenger: c.VkDebugUtilsMessengerEXT,
+    pAllocator: ?*const c.VkAllocationCallbacks,
+) void {
+    const func = @as(c.PFN_vkDestroyDebugUtilsMessengerEXT, @ptrCast(c.vkGetInstanceProcAddr(instance, "vkDestroyDebugUtilsMessengerEXT")));
+    if (func) |f| {
+        f(instance, debugMessenger, pAllocator);
+    }
 }
 
 fn createSurface(instance: c.VkInstance, window: *zglfw.Window) !c.VkSurfaceKHR {
@@ -275,6 +431,7 @@ fn createSwapchain(
     surface: c.VkSurfaceKHR,
     queue_families: types.QueueFamilyIndices,
     allocator: std.mem.Allocator,
+    window: *zglfw.Window,
 ) !SwapchainResult {
     var capabilities: c.VkSurfaceCapabilitiesKHR = undefined;
     _ = c.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device, surface, &capabilities);
@@ -293,7 +450,19 @@ fn createSwapchain(
         }
     }
 
-    const extent = c.VkExtent2D{ .width = types.Config.WIDTH, .height = types.Config.HEIGHT };
+    var extent: c.VkExtent2D = undefined;
+    if (capabilities.currentExtent.width != std.math.maxInt(u32)) {
+        extent = capabilities.currentExtent;
+    } else {
+        const size = window.getFramebufferSize();
+        const width = size[0];
+        const height = size[1];
+
+        extent = .{
+            .width = std.math.clamp(@as(u32, @intCast(width)), capabilities.minImageExtent.width, capabilities.maxImageExtent.width),
+            .height = std.math.clamp(@as(u32, @intCast(height)), capabilities.minImageExtent.height, capabilities.maxImageExtent.height),
+        };
+    }
     var image_count = capabilities.minImageCount + 1;
     if (capabilities.maxImageCount > 0 and image_count > capabilities.maxImageCount) {
         image_count = capabilities.maxImageCount;

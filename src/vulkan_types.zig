@@ -14,7 +14,19 @@ pub const Config = struct {
     pub const HEIGHT: u32 = 600;
     pub const APP_NAME = "Vulkan Texture";
     pub const ENGINE_NAME = "No Engine";
+    pub const MAX_FRAMES_IN_FLIGHT: u32 = 3;
+    pub const ENABLE_VALIDATION_LAYERS = @import("builtin").mode == .Debug;
 };
+
+pub const VALIDATION_LAYERS = [_][*:0]const u8{
+    "VK_LAYER_KHRONOS_validation",
+};
+
+pub fn checkSuccess(result: c.VkResult) !void {
+    if (result != c.VK_SUCCESS) {
+        return error.VulkanError;
+    }
+}
 
 /// Vertex structure for textured rendering
 pub const Vertex = extern struct {

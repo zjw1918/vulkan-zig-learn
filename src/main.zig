@@ -30,9 +30,9 @@ const frag_spv align(@alignOf(u32)) = @embedFile("fragment_shader").*;
 
 /// Synchronization objects for frame rendering
 const SyncObjects = struct {
-    image_available: c.VkSemaphore,
-    render_finished: c.VkSemaphore,
-    in_flight: c.VkFence,
+    image_available: [Config.MAX_FRAMES_IN_FLIGHT]c.VkSemaphore,
+    render_finished: [Config.MAX_FRAMES_IN_FLIGHT]c.VkSemaphore,
+    in_flight: [Config.MAX_FRAMES_IN_FLIGHT]c.VkFence,
 
     fn init(device: c.VkDevice) !SyncObjects {
         const sem_info = c.VkSemaphoreCreateInfo{
@@ -46,34 +46,27 @@ const SyncObjects = struct {
             .flags = c.VK_FENCE_CREATE_SIGNALED_BIT,
         };
 
-        var image_available: c.VkSemaphore = null;
-        var render_finished: c.VkSemaphore = null;
-        var in_flight: c.VkFence = null;
+        var sync: SyncObjects = undefined;
 
-        if (c.vkCreateSemaphore(device, &sem_info, null, &image_available) != c.VK_SUCCESS) {
-            return error.SemaphoreCreationFailed;
-        }
-        if (c.vkCreateSemaphore(device, &sem_info, null, &render_finished) != c.VK_SUCCESS) {
-            c.vkDestroySemaphore(device, image_available, null);
-            return error.SemaphoreCreationFailed;
-        }
-        if (c.vkCreateFence(device, &fence_info, null, &in_flight) != c.VK_SUCCESS) {
-            c.vkDestroySemaphore(device, render_finished, null);
-            c.vkDestroySemaphore(device, image_available, null);
-            return error.FenceCreationFailed;
+        for (0..Config.MAX_FRAMES_IN_FLIGHT) |i| {
+            try types.checkSuccess(c.vkCreateSemaphore(device, &sem_info, null, &sync.image_available[i]));
+            errdefer c.vkDestroySemaphore(device, sync.image_available[i], null);
+
+            try types.checkSuccess(c.vkCreateSemaphore(device, &sem_info, null, &sync.render_finished[i]));
+            errdefer c.vkDestroySemaphore(device, sync.render_finished[i], null);
+
+            try types.checkSuccess(c.vkCreateFence(device, &fence_info, null, &sync.in_flight[i]));
         }
 
-        return .{
-            .image_available = image_available,
-            .render_finished = render_finished,
-            .in_flight = in_flight,
-        };
+        return sync;
     }
 
     fn deinit(self: *SyncObjects, device: c.VkDevice) void {
-        c.vkDestroyFence(device, self.in_flight, null);
-        c.vkDestroySemaphore(device, self.render_finished, null);
-        c.vkDestroySemaphore(device, self.image_available, null);
+        for (0..Config.MAX_FRAMES_IN_FLIGHT) |i| {
+            c.vkDestroyFence(device, self.in_flight[i], null);
+            c.vkDestroySemaphore(device, self.render_finished[i], null);
+            c.vkDestroySemaphore(device, self.image_available[i], null);
+        }
     }
 };
 
@@ -95,6 +88,8 @@ const Application = struct {
 
     // Animation state
     start_time: i128,
+    current_frame: usize = 0,
+    framebuffer_resized: bool = false,
 
     /// Initialize the application
     pub fn init(allocator: std.mem.Allocator) !Application {
@@ -109,7 +104,7 @@ const Application = struct {
         }
 
         zglfw.windowHint(.client_api, .no_api);
-        zglfw.windowHint(.resizable, false);
+        zglfw.windowHint(.resizable, true);
 
         const window = try zglfw.createWindow(Config.WIDTH, Config.HEIGHT, "Vulkan Texture (Modular)", null);
         errdefer window.destroy();
@@ -150,7 +145,8 @@ const Application = struct {
 
         // Create command buffers
         std.debug.print("Creating command buffers...\n", .{});
-        const command_buffers = try allocateCommandBuffers(allocator, vk.device, vk.command_pool, vk.framebuffers.len);
+        // We need one command buffer per frame in flight
+        const command_buffers = try allocateCommandBuffers(allocator, vk.device, vk.command_pool, Config.MAX_FRAMES_IN_FLIGHT);
 
         // Create sync objects
         std.debug.print("Creating sync objects...\n", .{});
@@ -201,7 +197,9 @@ const Application = struct {
             if (self.window.getKey(.escape) == .press) {
                 self.window.setShouldClose(true);
             }
-            self.drawFrame();
+            self.drawFrame() catch |err| {
+                std.debug.print("Draw frame failed: {}\n", .{err});
+            };
             frame_count += 1;
 
             // Update FPS every 0.5 seconds
@@ -225,52 +223,90 @@ const Application = struct {
     }
 
     /// Draw a single frame
-    fn drawFrame(self: *Application) void {
+    fn drawFrame(self: *Application) !void {
         // Wait for previous frame
-        _ = c.vkWaitForFences(self.vk.device, 1, &self.sync.in_flight, c.VK_TRUE, std.math.maxInt(u64));
-        _ = c.vkResetFences(self.vk.device, 1, &self.sync.in_flight);
+        try types.checkSuccess(c.vkWaitForFences(self.vk.device, 1, &self.sync.in_flight[self.current_frame], c.VK_TRUE, std.math.maxInt(u64)));
 
         // Acquire image
         var image_index: u32 = 0;
-        _ = c.vkAcquireNextImageKHR(self.vk.device, self.vk.swapchain, std.math.maxInt(u64), self.sync.image_available, null, &image_index);
+        const result = c.vkAcquireNextImageKHR(self.vk.device, self.vk.swapchain, std.math.maxInt(u64), self.sync.image_available[self.current_frame], null, &image_index);
+
+        if (result == c.VK_ERROR_OUT_OF_DATE_KHR) {
+            try self.recreateSwapchain();
+            return;
+        } else if (result != c.VK_SUCCESS and result != c.VK_SUBOPTIMAL_KHR) {
+            return error.SwapchainImageAcquisitionFailed;
+        }
+
+        // Only reset fence if we are submitting work
+        try types.checkSuccess(c.vkResetFences(self.vk.device, 1, &self.sync.in_flight[self.current_frame]));
 
         // Record command buffer
-        self.recordCommandBuffer(image_index);
+        try self.recordCommandBuffer(self.command_buffers[self.current_frame], image_index);
 
         // Submit
         const wait_stages = [_]c.VkPipelineStageFlags{c.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
-        const cmd = self.command_buffers[image_index];
+        const cmd = self.command_buffers[self.current_frame];
         const submit = c.VkSubmitInfo{
             .sType = c.VK_STRUCTURE_TYPE_SUBMIT_INFO,
             .pNext = null,
             .waitSemaphoreCount = 1,
-            .pWaitSemaphores = &self.sync.image_available,
+            .pWaitSemaphores = &self.sync.image_available[self.current_frame],
             .pWaitDstStageMask = &wait_stages,
             .commandBufferCount = 1,
             .pCommandBuffers = &cmd,
             .signalSemaphoreCount = 1,
-            .pSignalSemaphores = &self.sync.render_finished,
+            .pSignalSemaphores = &self.sync.render_finished[image_index],
         };
-        _ = c.vkQueueSubmit(self.vk.graphics_queue, 1, &submit, self.sync.in_flight);
+        try types.checkSuccess(c.vkQueueSubmit(self.vk.graphics_queue, 1, &submit, self.sync.in_flight[self.current_frame]));
 
         // Present
         const present = c.VkPresentInfoKHR{
             .sType = c.VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
             .pNext = null,
             .waitSemaphoreCount = 1,
-            .pWaitSemaphores = &self.sync.render_finished,
+            .pWaitSemaphores = &self.sync.render_finished[image_index],
             .swapchainCount = 1,
             .pSwapchains = &self.vk.swapchain,
             .pImageIndices = &image_index,
             .pResults = null,
         };
-        _ = c.vkQueuePresentKHR(self.vk.present_queue, &present);
+
+        const present_result = c.vkQueuePresentKHR(self.vk.present_queue, &present);
+
+        if (present_result == c.VK_ERROR_OUT_OF_DATE_KHR or present_result == c.VK_SUBOPTIMAL_KHR or self.framebuffer_resized) {
+            self.framebuffer_resized = false;
+            try self.recreateSwapchain();
+        } else if (present_result != c.VK_SUCCESS) {
+            return error.PresentFailed;
+        }
+
+        self.current_frame = (self.current_frame + 1) % Config.MAX_FRAMES_IN_FLIGHT;
+    }
+
+    fn recreateSwapchain(self: *Application) !void {
+        var size = self.window.getSize();
+        while (size[0] == 0 or size[1] == 0) {
+            size = self.window.getSize();
+            zglfw.waitEvents();
+        }
+
+        try self.vk.recreateSwapchain(self.window);
+
+        self.graphics_pipeline.destroy(self.vk.device);
+        self.graphics_pipeline = try pipeline.createGraphicsPipeline(
+            self.vk.device,
+            self.vk.render_pass,
+            self.descriptors.layout,
+            self.vk.swapchain_extent,
+            &vert_spv,
+            &frag_spv,
+        );
     }
 
     /// Record commands for rendering a frame
-    fn recordCommandBuffer(self: *Application, image_index: u32) void {
-        const cmd = self.command_buffers[image_index];
-        _ = c.vkResetCommandBuffer(cmd, 0);
+    fn recordCommandBuffer(self: *Application, cmd: c.VkCommandBuffer, image_index: u32) !void {
+        try types.checkSuccess(c.vkResetCommandBuffer(cmd, 0));
 
         const begin_info = c.VkCommandBufferBeginInfo{
             .sType = c.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -407,6 +443,14 @@ pub fn allocateCommandBuffers(
 // Entry point
 // ============================================================
 
+fn framebufferResizeCallback(window: *zglfw.Window, width: i32, height: i32) callconv(.c) void {
+    _ = width;
+    _ = height;
+    if (window.getUserPointer(Application)) |app| {
+        app.framebuffer_resized = true;
+    }
+}
+
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     defer _ = gpa.deinit();
@@ -414,6 +458,9 @@ pub fn main() !void {
 
     var app = try Application.init(allocator);
     defer app.deinit();
+
+    app.window.setUserPointer(&app);
+    _ = app.window.setFramebufferSizeCallback(framebufferResizeCallback);
 
     app.run();
 }
