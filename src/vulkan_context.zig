@@ -315,20 +315,9 @@ fn destroyDebugUtilsMessengerEXT(
 }
 
 fn createSurface(instance: c.VkInstance, window: *zglfw.Window) !c.VkSurfaceKHR {
-    const hwnd = zglfw.getWin32Window(window);
-    const hinstance = std.os.windows.kernel32.GetModuleHandleW(null);
-
-    var surface_info: c.VkWin32SurfaceCreateInfoKHR = undefined;
-    surface_info.sType = c.VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
-    surface_info.pNext = null;
-    surface_info.flags = 0;
-    @as(*usize, @ptrCast(&surface_info.hinstance)).* = @intFromPtr(hinstance);
-    @as(*usize, @ptrCast(&surface_info.hwnd)).* = @intFromPtr(hwnd);
-
     var surface: c.VkSurfaceKHR = null;
-    if (c.vkCreateWin32SurfaceKHR(instance, &surface_info, null, &surface) != c.VK_SUCCESS) {
-        return error.SurfaceCreationFailed;
-    }
+    const surface_ptr = @as(*anyopaque, @ptrCast(&surface));
+    try zglfw.createWindowSurface(instance, window, null, surface_ptr);
     return surface;
 }
 

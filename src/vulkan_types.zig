@@ -1,9 +1,8 @@
 //! Vulkan C bindings and common type definitions
 const std = @import("std");
 
-/// Vulkan C bindings with Windows platform support
+/// Vulkan C bindings
 pub const c = @cImport({
-    @cDefine("VK_USE_PLATFORM_WIN32_KHR", "1");
     @cInclude("vulkan/vulkan.h");
     @cInclude("stb_image.h");
 });

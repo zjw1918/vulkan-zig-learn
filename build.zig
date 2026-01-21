@@ -69,9 +69,11 @@ pub fn build(b: *std.Build) void {
     exe.addLibraryPath(.{ .cwd_relative = lib_path });
     exe.linkSystemLibrary("vulkan-1");
 
-    // Link Windows libraries
-    exe.linkSystemLibrary("gdi32");
-    exe.linkSystemLibrary("user32");
+    // Link System libraries
+    if (target.result.os.tag == .windows) {
+        exe.linkSystemLibrary("gdi32");
+        exe.linkSystemLibrary("user32");
+    }
 
     // Install the executable
     b.installArtifact(exe);
@@ -123,8 +125,11 @@ pub fn build(b: *std.Build) void {
     unit_tests.linkLibrary(zglfw.artifact("glfw"));
     unit_tests.addLibraryPath(.{ .cwd_relative = lib_path });
     unit_tests.linkSystemLibrary("vulkan-1");
-    unit_tests.linkSystemLibrary("gdi32");
-    unit_tests.linkSystemLibrary("user32");
+
+    if (target.result.os.tag == .windows) {
+        unit_tests.linkSystemLibrary("gdi32");
+        unit_tests.linkSystemLibrary("user32");
+    }
 
     const run_unit_tests = b.addRunArtifact(unit_tests);
     run_unit_tests.setCwd(b.path(".")); // Run tests from project root for asset access
