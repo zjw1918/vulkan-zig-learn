@@ -1,5 +1,6 @@
 //! Vulkan context initialization (instance, device, swapchain)
 const std = @import("std");
+const builtin = @import("builtin");
 const zglfw = @import("zglfw");
 const types = @import("vulkan_types.zig");
 const c = types.c;
@@ -185,14 +186,25 @@ fn createInstance() !c.VkInstance {
     }
 
     const glfw_extensions = try zglfw.getRequiredInstanceExtensions();
-    const ext_count = glfw_extensions.len + if (types.Config.ENABLE_VALIDATION_LAYERS) @as(usize, 1) else @as(usize, 0);
+
+    // On macOS, we need VK_KHR_portability_enumeration for MoltenVK
+    const needs_portability = builtin.os.tag == .macos;
+    const extra_ext_count = if (types.Config.ENABLE_VALIDATION_LAYERS) @as(usize, 1) else @as(usize, 0);
+    const portability_ext_count = if (needs_portability) @as(usize, 1) else @as(usize, 0);
+    const ext_count = glfw_extensions.len + extra_ext_count + portability_ext_count;
+
     const extensions = try std.heap.page_allocator.alloc([*:0]const u8, ext_count);
     defer std.heap.page_allocator.free(extensions);
 
     @memcpy(extensions[0..glfw_extensions.len], glfw_extensions);
 
+    var next_ext_idx = glfw_extensions.len;
     if (types.Config.ENABLE_VALIDATION_LAYERS) {
-        extensions[glfw_extensions.len] = c.VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+        extensions[next_ext_idx] = c.VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+        next_ext_idx += 1;
+    }
+    if (needs_portability) {
+        extensions[next_ext_idx] = "VK_KHR_portability_enumeration";
     }
 
     const app_info = c.VkApplicationInfo{
@@ -202,7 +214,7 @@ fn createInstance() !c.VkInstance {
         .applicationVersion = c.VK_MAKE_VERSION(1, 0, 0),
         .pEngineName = types.Config.ENGINE_NAME,
         .engineVersion = c.VK_MAKE_VERSION(1, 0, 0),
-        .apiVersion = c.VK_API_VERSION_1_0,
+        .apiVersion = c.VK_API_VERSION_1_1,
     };
 
     var debug_create_info: c.VkDebugUtilsMessengerCreateInfoEXT = undefined;
@@ -210,10 +222,15 @@ fn createInstance() !c.VkInstance {
         populateDebugMessengerCreateInfo(&debug_create_info);
     }
 
+    const instance_flags: c.VkInstanceCreateFlags = if (builtin.os.tag == .macos)
+        c.VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR
+    else
+        0;
+
     const instance_info = c.VkInstanceCreateInfo{
         .sType = c.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pNext = if (types.Config.ENABLE_VALIDATION_LAYERS) &debug_create_info else null,
-        .flags = 0,
+        .flags = instance_flags,
         .pApplicationInfo = &app_info,
         .enabledLayerCount = if (types.Config.ENABLE_VALIDATION_LAYERS) @as(u32, @intCast(types.VALIDATION_LAYERS.len)) else 0,
         .ppEnabledLayerNames = if (types.Config.ENABLE_VALIDATION_LAYERS) &types.VALIDATION_LAYERS else null,
@@ -383,7 +400,11 @@ fn createLogicalDevice(physical_device: c.VkPhysicalDevice, queue_families: type
         qci_count = 2;
     }
 
-    const device_extensions = [_][*:0]const u8{c.VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    // On macOS, we need VK_KHR_portability_subset for MoltenVK devices
+    const device_extensions = if (builtin.os.tag == .macos)
+        [_][*:0]const u8{ c.VK_KHR_SWAPCHAIN_EXTENSION_NAME, "VK_KHR_portability_subset" }
+    else
+        [_][*:0]const u8{c.VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     const device_features = std.mem.zeroes(c.VkPhysicalDeviceFeatures);
 
     const device_info = c.VkDeviceCreateInfo{

@@ -12,10 +12,16 @@ pub fn build(b: *std.Build) void {
     };
     defer b.allocator.free(vulkan_sdk);
 
-    // Construct paths
-    const glslc_path = std.fs.path.join(b.allocator, &.{ vulkan_sdk, "Bin", "glslc.exe" }) catch @panic("OOM");
-    const include_path = std.fs.path.join(b.allocator, &.{ vulkan_sdk, "Include" }) catch @panic("OOM");
-    const lib_path = std.fs.path.join(b.allocator, &.{ vulkan_sdk, "Lib" }) catch @panic("OOM");
+    // Construct paths - macOS uses different directory structure than Windows
+    const is_windows = target.result.os.tag == .windows;
+    const glslc_name = if (is_windows) "glslc.exe" else "glslc";
+    const bin_dir = if (is_windows) "Bin" else "macOS/bin";
+    const include_dir = if (is_windows) "Include" else "macOS/include";
+    const lib_dir = if (is_windows) "Lib" else "macOS/lib";
+
+    const glslc_path = std.fs.path.join(b.allocator, &.{ vulkan_sdk, bin_dir, glslc_name }) catch @panic("OOM");
+    const include_path = std.fs.path.join(b.allocator, &.{ vulkan_sdk, include_dir }) catch @panic("OOM");
+    const lib_path = std.fs.path.join(b.allocator, &.{ vulkan_sdk, lib_dir }) catch @panic("OOM");
 
     // Get zglfw dependency
     const zglfw = b.dependency("zglfw", .{
@@ -67,7 +73,8 @@ pub fn build(b: *std.Build) void {
 
     // Link Vulkan loader
     exe.addLibraryPath(.{ .cwd_relative = lib_path });
-    exe.linkSystemLibrary("vulkan-1");
+    const vulkan_lib = if (is_windows) "vulkan-1" else "vulkan";
+    exe.linkSystemLibrary(vulkan_lib);
 
     // Link System libraries
     if (target.result.os.tag == .windows) {
@@ -124,7 +131,7 @@ pub fn build(b: *std.Build) void {
 
     unit_tests.linkLibrary(zglfw.artifact("glfw"));
     unit_tests.addLibraryPath(.{ .cwd_relative = lib_path });
-    unit_tests.linkSystemLibrary("vulkan-1");
+    unit_tests.linkSystemLibrary(vulkan_lib);
 
     if (target.result.os.tag == .windows) {
         unit_tests.linkSystemLibrary("gdi32");
